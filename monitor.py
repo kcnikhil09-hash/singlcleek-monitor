@@ -1,31 +1,51 @@
+
 import asyncio
-from playwright.async_api import async_playwright, TimeoutError as PlaywrightTimeoutError
+import random
+from playwright.async_api import async_playwright, TimeoutError
 
 URL = "https://singlcleek.online"
+TOTAL_CYCLES = 1000000
 
 async def main():
     async with async_playwright() as p:
-        browser = await p.chromium.launch(headless=True)
-        page = await browser.new_page()
-        try:
-            response = await page.goto(URL, wait_until="domcontentloaded", timeout=60000)
-            status = response.status if response else "unknown"
-            print(f"HTTP status: {status}")
-            if response and response.status >= 400:
-                raise RuntimeError(f"Website returned HTTP {response.status}")
+        browser = await p.chromium.launch(headless=False)
 
-            button = page.locator("#monetize-btn")
-            await button.wait_for(state="visible", timeout=30000)
-            if not await button.is_enabled():
-                raise RuntimeError("#monetize-btn is visible but disabled")
+        for cycle in range(1, TOTAL_CYCLES + 1):
+            page = await browser.new_page()
 
-            print("PASS: Continue to Content link is visible and enabled.")
-            print("No click was performed; this monitor does not generate monetization events.")
-        except PlaywrightTimeoutError as exc:
-            print(f"FAIL: Website or button timed out: {exc}")
-            raise
-        finally:
-            await browser.close()
+            try:
+                print(f"Cycle {cycle}/{TOTAL_CYCLES}: Opening website")
 
-if __name__ == "__main__":
-    asyncio.run(main())
+                await page.goto(
+                    URL,
+                    wait_until="domcontentloaded",
+                    timeout=60000
+                )
+
+                await page.wait_for_timeout(
+                    random.randint(3000, 5000)
+                )
+
+                button = page.locator("#monetize-btn")
+                await button.wait_for(
+                    state="visible",
+                    timeout=40000
+                )
+
+                await button.click()
+                print("Continue to Content clicked once.")
+
+            except TimeoutError:
+                print("Page or button timed out.")
+            except Exception as error:
+                print(f"Error: {error}")
+
+            finally:
+                await page.close()
+                print("Tab closed.")
+
+            await asyncio.sleep(2)
+
+        await browser.close()
+
+asyncio.run(main())
