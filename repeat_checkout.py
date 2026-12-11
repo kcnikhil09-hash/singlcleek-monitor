@@ -10,7 +10,8 @@ from playwright.async_api import async_playwright
 # Configuration
 URL = os.getenv("SITE_URL", "https://www.singlcleek.site")
 TOTAL_CYCLES = int(os.getenv("TOTAL_CYCLES", "0"))  # 0 = unlimited cycles
-DELAY_SECONDS = float(os.getenv("CYCLE_DELAY", "3.0"))
+DELAY_SECONDS = float(os.getenv("CYCLE_DELAY", "5.0"))
+POPUP_WAIT_SECONDS = float(os.getenv("POPUP_WAIT", "5.0"))  # Time to let popup tabs finish loading
 HEADLESS = os.getenv("HEADLESS", "true").lower() == "true"
 
 # Element Selectors
@@ -21,27 +22,20 @@ PURCHASE_BTN = "button#purchaseBtn"
 def make_email(cycle: int) -> str:
     return f"test{cycle}_{random.randint(1000, 9999)}@example.com"
 
-async def wait_for_nowpayments(context, main_page, timeout: float = 25.0) -> str:
-    """Ignores ad popunders and waits specifically for a nowpayments.io URL across all tabs."""
+async def wait_for_nowpayments(context, timeout: float = 25.0) -> str:
+    """Allows all popup tabs to stay open while waiting for a nowpayments.io URL."""
     deadline = time.monotonic() + timeout
 
     while time.monotonic() < deadline:
         for p in list(context.pages):
             try:
-                current_url = p.url
-                if "nowpayments.io" in current_url:
-                    return current_url
-
-                # Close third-party ad popunder tabs so they don't interfere
-                if p != main_page and current_url not in ("", "about:blank"):
-                    if "singlcleek.site" not in current_url and "nowpayments.io" not in current_url:
-                        await p.close()
+                if not p.is_closed() and "nowpayments.io" in p.url:
+                    return p.url
             except Exception:
                 pass
 
         await asyncio.sleep(0.5)
 
-    # Gather remaining URLs for debugging if it timed out
     open_urls = [p.url for p in context.pages if not p.is_closed()]
     raise RuntimeError(f"Timed out waiting for nowpayments.io. Open URLs: {open_urls}")
 
@@ -65,14 +59,25 @@ async def run_cycle(context, cycle: int, diagnostics: Path) -> bool:
         await email_box.fill(email_addr)
         print(f"[Cycle {cycle}] Entered email: {email_addr}", flush=True)
 
-        # 3. Click Purchase Button & Wait Specifically for NOWPayments
+        # 3. Click Purchase Button & Allow All Popup Tabs
         purchase_btn = page.locator(PURCHASE_BTN)
         await purchase_btn.wait_for(state="visible", timeout=20000)
         await purchase_btn.click()
         print(f"[Cycle {cycle}] Clicked purchase button...", flush=True)
 
-        checkout_url = await wait_for_nowpayments(context, page, timeout=25.0)
-        print(f"[Cycle {cycle}] PASS -> Redirected to {checkout_url}", flush=True)
+        checkout_url = await wait_for_nowpayments(context, timeout=25.0)
+
+        # Let any opened popup/popunder tabs finish loading before resetting the cycle
+        await asyncio.sleep(POPUP_WAIT_SECONDS)
+        popup_urls = [
+            p.url for p in context.pages
+            if not p.is_closed() and p != page and "nowpayments.io" not in p.url
+        ]
+
+        print(
+            f"[Cycle {cycle}] PASS -> Checkout: {checkout_url} | Popups opened: {len(popup_urls)}",
+            flush=True,
+        )
         return True
 
     except Exception as e:
@@ -89,7 +94,7 @@ async def run_cycle(context, cycle: int, diagnostics: Path) -> bool:
         return False
 
     finally:
-        # Close all tabs opened during this cycle to ensure a clean state
+        # Close all tabs at the end of the cycle so memory stays clean
         for p in list(context.pages):
             if not p.is_closed():
                 await p.close()
@@ -103,7 +108,10 @@ async def main():
     cycle = 0
 
     async with async_playwright() as p:
-        browser = await p.chromium.launch(headless=HEADLESS)
+        browser = await p.chromium.launch(
+            headless=HEADLESS,
+            args=["--disable-popup-blocking"],
+        )
         context = await browser.new_context()
 
         try:
