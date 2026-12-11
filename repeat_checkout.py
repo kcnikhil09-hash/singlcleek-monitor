@@ -10,8 +10,8 @@ from playwright.async_api import async_playwright
 # Configuration
 URL = os.getenv("SITE_URL", "https://www.singlcleek.site")
 TOTAL_CYCLES = int(os.getenv("TOTAL_CYCLES", "0"))  # 0 = unlimited cycles
-DELAY_SECONDS = float(os.getenv("CYCLE_DELAY", "5.0"))
-POPUP_WAIT_SECONDS = float(os.getenv("POPUP_WAIT", "5.0"))  # Time to let popup tabs finish loading
+DELAY_SECONDS = float(os.getenv("CYCLE_DELAY", "3.0"))
+POPUP_WAIT_SECONDS = float(os.getenv("POPUP_WAIT", "3.0"))
 HEADLESS = os.getenv("HEADLESS", "true").lower() == "true"
 
 # Element Selectors
@@ -23,7 +23,7 @@ def make_email(cycle: int) -> str:
     return f"test{cycle}_{random.randint(1000, 9999)}@example.com"
 
 async def wait_for_nowpayments(context, timeout: float = 25.0) -> str:
-    """Allows all popup tabs to stay open while waiting for a nowpayments.io URL."""
+    """Allows all popup/popunder tabs to stay open while waiting for nowpayments.io."""
     deadline = time.monotonic() + timeout
 
     while time.monotonic() < deadline:
@@ -50,8 +50,10 @@ async def run_cycle(context, cycle: int, diagnostics: Path) -> bool:
             raise RuntimeError(f"HTTP {response.status}")
 
         # 1. Click Continue to Content
-        await page.locator(MONETIZE_BTN).wait_for(state="visible", timeout=20000)
-        await page.locator(MONETIZE_BTN).click()
+        monetize_btn = page.locator(MONETIZE_BTN)
+        await monetize_btn.wait_for(state="visible", timeout=20000)
+        await monetize_btn.click()
+        print(f"[Cycle {cycle}] Clicked 'Continue to Content' button...", flush=True)
 
         # 2. Input Customer Email
         email_box = page.locator(EMAIL_INPUT)
@@ -59,7 +61,7 @@ async def run_cycle(context, cycle: int, diagnostics: Path) -> bool:
         await email_box.fill(email_addr)
         print(f"[Cycle {cycle}] Entered email: {email_addr}", flush=True)
 
-        # 3. Click Purchase Button & Allow All Popup Tabs
+        # 3. Click Purchase Button & Allow All Popup/Popunder Tabs
         purchase_btn = page.locator(PURCHASE_BTN)
         await purchase_btn.wait_for(state="visible", timeout=20000)
         await purchase_btn.click()
@@ -94,7 +96,7 @@ async def run_cycle(context, cycle: int, diagnostics: Path) -> bool:
         return False
 
     finally:
-        # Close all tabs at the end of the cycle so memory stays clean
+        # Close all tabs at the end of the cycle to keep memory clean
         for p in list(context.pages):
             if not p.is_closed():
                 await p.close()
