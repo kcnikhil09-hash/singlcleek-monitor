@@ -1,57 +1,58 @@
-
 import asyncio
-import random
-from playwright.async_api import async_playwright, TimeoutError
+import os
+from pathlib import Path
 
-URL = "https://singlcleek.online"
-TOTAL_CYCLES = 1000000
+from playwright.async_api import async_playwright
+
+URL = os.getenv("SITE_URL", "https://www.singlcleek.site")
+MONETIZE_BTN_SELECTOR = "a#monetize-btn"
+EMAIL_INPUT_SELECTOR = "input#customer_email"
+PURCHASE_BTN_SELECTOR = "button#purchaseBtn"
 
 async def main():
+    diagnostics = Path("diagnostics")
+    diagnostics.mkdir(exist_ok=True)
+
     async with async_playwright() as p:
         browser = await p.chromium.launch(headless=True)
+        page = await browser.new_page()
 
         try:
-            for cycle in range(1, TOTAL_CYCLES + 1):
-                page = await browser.new_page()
+            response = await page.goto(
+                URL,
+                wait_until="domcontentloaded",
+                timeout=60000,
+            )
+            print(f"URL: {page.url}")
+            print(f"HTTP status: {response.status if response else 'No response'}")
+            print(f"Title: {await page.title()}")
 
-                try:
-                    print(f"Cycle {cycle}/{TOTAL_CYCLES}: Opening website")
+            if response and response.status >= 400:
+                raise RuntimeError(f"Website returned HTTP {response.status}")
 
-                    response = await page.goto(
-                        URL,
-                        wait_until="domcontentloaded",
-                        timeout=60000
-                    )
+            monetize = page.locator(MONETIZE_BTN_SELECTOR)
+            await monetize.wait_for(state="visible", timeout=20000)
+            print("PASS: Continue-to-content link is visible.")
 
-                    print(f"HTTP status: {response.status if response else 'Unknown'}")
+            await monetize.click()
 
-                    await page.wait_for_timeout(
-                        random.randint(3000, 5000)
-                    )
+            email = page.locator(EMAIL_INPUT_SELECTOR)
+            await email.wait_for(state="visible", timeout=20000)
+            print("PASS: Customer email field is visible.")
 
-                    button = page.locator("#monetize-btn")
-                    await button.wait_for(
-                        state="visible",
-                        timeout=40000
-                    )
-
-                    if await button.is_enabled():
-                        print("Continue to Content button is visible and enabled.")
-                    else:
-                        print("Continue to Content button is disabled.")
-
-                except TimeoutError:
-                    print("Page or button timed out.")
-                except Exception as error:
-                    print(f"Error: {error}")
-
-                finally:
-                    await page.close()
-                    print("Tab closed.")
-
-                await asyncio.sleep(2)
-
+            # Presence check only: never initiate a live purchase.
+            purchase = page.locator(PURCHASE_BTN_SELECTOR)
+            await purchase.wait_for(state="visible", timeout=20000)
+            print("PASS: Purchase button is visible (not clicked).")
+            print("SMOKE TEST PASSED.")
+        except Exception:
+            await page.screenshot(
+                path=str(diagnostics / "failure.png"),
+                full_page=True,
+            )
+            raise
         finally:
             await browser.close()
 
-asyncio.run(main())
+if __name__ == "__main__":
+    asyncio.run(main())
