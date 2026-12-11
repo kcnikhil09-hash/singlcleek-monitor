@@ -1,6 +1,7 @@
 import asyncio
 import os
 import random
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -19,6 +20,30 @@ PURCHASE_BTN = "button#purchaseBtn"
 
 def make_email(cycle: int) -> str:
     return f"test{cycle}_{random.randint(1000, 9999)}@example.com"
+
+async def wait_for_nowpayments(context, main_page, timeout: float = 25.0) -> str:
+    """Ignores ad popunders and waits specifically for a nowpayments.io URL across all tabs."""
+    deadline = time.monotonic() + timeout
+
+    while time.monotonic() < deadline:
+        for p in list(context.pages):
+            try:
+                current_url = p.url
+                if "nowpayments.io" in current_url:
+                    return current_url
+
+                # Close third-party ad popunder tabs so they don't interfere
+                if p != main_page and current_url not in ("", "about:blank"):
+                    if "singlcleek.site" not in current_url and "nowpayments.io" not in current_url:
+                        await p.close()
+            except Exception:
+                pass
+
+        await asyncio.sleep(0.5)
+
+    # Gather remaining URLs for debugging if it timed out
+    open_urls = [p.url for p in context.pages if not p.is_closed()]
+    raise RuntimeError(f"Timed out waiting for nowpayments.io. Open URLs: {open_urls}")
 
 async def run_cycle(context, cycle: int, diagnostics: Path) -> bool:
     page = await context.new_page()
@@ -40,36 +65,13 @@ async def run_cycle(context, cycle: int, diagnostics: Path) -> bool:
         await email_box.fill(email_addr)
         print(f"[Cycle {cycle}] Entered email: {email_addr}", flush=True)
 
-        # 3. Click Purchase Button & Detect Redirect (Same Tab or New Tab)
+        # 3. Click Purchase Button & Wait Specifically for NOWPayments
         purchase_btn = page.locator(PURCHASE_BTN)
         await purchase_btn.wait_for(state="visible", timeout=20000)
-
-        popup_task = asyncio.create_task(context.wait_for_event("page", timeout=25000))
-        redirect_task = asyncio.create_task(
-            page.wait_for_url(lambda u: "nowpayments.io" in u, timeout=25000)
-        )
-
         await purchase_btn.click()
         print(f"[Cycle {cycle}] Clicked purchase button...", flush=True)
 
-        done, pending = await asyncio.wait(
-            [popup_task, redirect_task],
-            return_when=asyncio.FIRST_COMPLETED,
-        )
-        for task in pending:
-            task.cancel()
-
-        checkout_url = page.url
-        for task in done:
-            new_tab = task.result()
-            if new_tab is not None:
-                await new_tab.wait_for_load_state("domcontentloaded", timeout=15000)
-                checkout_url = new_tab.url
-                await new_tab.close()
-
-        if "nowpayments.io" not in checkout_url:
-            raise RuntimeError(f"Unexpected URL: {checkout_url}")
-
+        checkout_url = await wait_for_nowpayments(context, page, timeout=25.0)
         print(f"[Cycle {cycle}] PASS -> Redirected to {checkout_url}", flush=True)
         return True
 
@@ -77,17 +79,20 @@ async def run_cycle(context, cycle: int, diagnostics: Path) -> bool:
         print(f"[Cycle {cycle}] FAIL -> {e}", flush=True)
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         try:
-            await page.screenshot(
-                path=str(diagnostics / f"error_cycle_{cycle}_{stamp}.png"),
-                full_page=True,
-            )
+            if not page.is_closed():
+                await page.screenshot(
+                    path=str(diagnostics / f"error_cycle_{cycle}_{stamp}.png"),
+                    full_page=True,
+                )
         except Exception:
             pass
         return False
 
     finally:
-        if not page.is_closed():
-            await page.close()
+        # Close all tabs opened during this cycle to ensure a clean state
+        for p in list(context.pages):
+            if not p.is_closed():
+                await p.close()
 
 async def main():
     diagnostics = Path("diagnostics")
