@@ -1,0 +1,47 @@
+name: Checkout Loop
+
+on:
+  workflow_dispatch:
+    inputs:
+      cycles:
+        description: 'Number of cycles (0 = unlimited up to 6h limit)'
+        required: true
+        default: '0'
+
+  schedule:
+    - cron: '0 */6 * * *'
+
+jobs:
+  run-bot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Install Chromium
+        run: playwright install --with-deps chromium
+
+      - name: Run Unlimited Checkout Script
+        env:
+          TOTAL_CYCLES: ${{ github.event.inputs.cycles || '0' }}
+          HEADLESS: 'true'
+          PYTHONUNBUFFERED: '1'
+        run: python repeat_checkout.py
+
+      - name: Upload Failure Screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: diagnostics
+          path: diagnostics/
+          if-no-files-found: ignore
